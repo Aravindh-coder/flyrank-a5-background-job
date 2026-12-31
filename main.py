@@ -67,6 +67,17 @@ async def make_report(ctx: inngest.Context) -> dict:
     return await ctx.step.run("build-report", build_report)
 
 
+@inngest_client.create_function(fn_id="heartbeat", trigger=inngest.TriggerCron(cron="* * * * *"))
+async def heartbeat(ctx: inngest.Context) -> dict:
+    """No request, no event: the clock alone starts this, every minute.
+    (Every minute is only for testing; a real one would run daily, e.g. "0 8 * * *".)"""
+    counts = {status: sum(1 for r in reports.values() if r["status"] == status)
+              for status in ("pending", "done", "failed")}
+    line = f"Heartbeat: {counts['pending']} pending, {counts['done']} done, {counts['failed']} failed"
+    ctx.logger.info(line)
+    return {"summary": line, **counts}
+
+
 # ---------- The API ----------
 
 app = FastAPI(title="Report API", version="1.0")
@@ -105,4 +116,4 @@ def get_report(report_id: str):
 
 
 # Serves our functions at /api/inngest so the Dev Server can find and run them.
-inngest.fast_api.serve(app, inngest_client, [say_hello, make_report])
+inngest.fast_api.serve(app, inngest_client, [say_hello, make_report, heartbeat])
