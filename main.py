@@ -31,7 +31,20 @@ async def say_hello(ctx: inngest.Context) -> str:
     return "Hello from the background!"
 
 
-@inngest_client.create_function(fn_id="make-report", trigger=inngest.TriggerEvent(event="report/requested"))
+async def mark_failed(ctx: inngest.Context) -> None:
+    """Runs once all retries are used up: record the failure so the client can see it."""
+    original = ctx.event.data.get("event", {}).get("data", {})
+    report = reports.get(original.get("id"))
+    if report is not None:
+        report.update(status="failed", error="The report could not be made after 3 attempts.")
+
+
+@inngest_client.create_function(
+    fn_id="make-report",
+    trigger=inngest.TriggerEvent(event="report/requested"),
+    retries=2,              # 1 try + 2 retries = 3 attempts, then the run is Failed
+    on_failure=mark_failed,
+)
 async def make_report(ctx: inngest.Context) -> dict:
     report_id = ctx.event.data["id"]
     topic = ctx.event.data["topic"]
@@ -41,6 +54,8 @@ async def make_report(ctx: inngest.Context) -> dict:
 
     # Step 2: build the result and save it.
     async def build_report() -> dict:
+        if topic == "fail":
+            raise RuntimeError("The report oven is broken!")
         result = {
             "title": f"Report on {topic}",
             "summary": f"Everything you wanted to know about {topic}, made in the background.",
@@ -70,6 +85,9 @@ def health():
 async def request_report(body: ReportRequest):
     """The fast door: save the order, hand the slow work to a background job,
     answer 202 straight away. This endpoint does NO slow work itself."""
+    if not (body.topic or "").strip():
+        # Wrong input is rejected at the door: no job, no retries.
+        return JSONResponse(status_code=400, content={"error": "Field 'topic' is required"})
     report_id = uuid.uuid4().hex[:8]
     reports[report_id] = {"id": report_id, "topic": body.topic, "status": "pending"}
     await inngest_client.send(inngest.Event(name="report/requested",
